@@ -97,7 +97,7 @@ class DependencyEngine:
         if pkg_name not in self.provided_by[cap]:
             self.provided_by[cap].append(pkg_name)
 
-    def generate_cytoscape_elements(self, root_packages, ignore_list=None):
+    def generate_cytoscape_elements(self, root_packages, ignore_list=None, show_only_list=None):
         elements = []
         visited = set()
         added_edges = set()
@@ -106,6 +106,14 @@ class DependencyEngine:
             ignore_list = set()
         else:
             ignore_list = set(ignore_list)
+            
+        if show_only_list:
+            show_only_list = set(show_only_list)
+            root_packages = [pkg for pkg in show_only_list if pkg in self.packages]
+            if not root_packages:
+                return elements
+        else:
+            show_only_list = set()
 
         def sanitize(s):
             return re.sub(r'[^a-zA-Z0-9_-]', '_', s)
@@ -241,9 +249,13 @@ HTML_TEMPLATE = """
         .info-repo { color: #666; margin-bottom: 15px; font-size: 0.9em; }
         .info-section { font-weight: bold; margin-top: 15px; color: #444; border-bottom: 2px solid #eee; padding-bottom: 5px; margin-bottom: 5px;}
         .info-list { list-style-type: none; padding-left: 0; margin-top: 5px; margin-bottom: 15px; }
-        .info-list li { padding: 5px 0; border-bottom: 1px solid #f1f1f1; word-break: break-all; }
-        .badge-system { display: inline-block; padding: 3px 6px; background: #C8E6C9; color: #2E7D32; border-radius: 3px; font-size: 0.8em; margin-top: 5px; }
-        .badge-remote { display: inline-block; padding: 3px 6px; background: #BBDEFB; color: #1565C0; border-radius: 3px; font-size: 0.8em; margin-top: 5px; }
+         .info-list li { padding: 5px 0; border-bottom: 1px solid #f1f1f1; word-break: break-all; }
+         .badge-system { display: inline-block; padding: 3px 6px; background: #C8E6C9; color: #2E7D32; border-radius: 3px; font-size: 0.8em; margin-top: 5px; }
+         .badge-remote { display: inline-block; padding: 3px 6px; background: #BBDEFB; color: #1565C0; border-radius: 3px; font-size: 0.8em; margin-top: 5px; }
+         
+         #showOnlySection { margin-top: 10px; margin-bottom: 15px; border-top: 1px solid #eee; padding-top: 10px; }
+         #showOnlySection label { font-size: 0.85em; font-weight: bold; color: #666; display: block; margin-bottom: 5px; }
+         #showOnlyList { width: 100%; height: 60px; padding: 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 0.9em; box-sizing: border-box; resize: vertical; }
         
         /* Custom Scrollbar */
         ::-webkit-scrollbar { width: 8px; }
@@ -262,6 +274,11 @@ HTML_TEMPLATE = """
             <button onclick="searchPackage()">Search</button>
         </div>
         
+        <div id="showOnlySection">
+            <label for="showOnlyList">Show only (comma separated):</label>
+            <textarea id="showOnlyList" placeholder="e.g. kernel, glibc" oninput="saveShowOnly()"></textarea>
+        </div>
+
         <div id="ignoreSection">
             <label for="ignoreList">Nodes to Ignore (comma separated):</label>
             <textarea id="ignoreList" placeholder="e.g. kernel, glibc" oninput="saveIgnores()"></textarea>
@@ -278,6 +295,17 @@ HTML_TEMPLATE = """
     <script>
         cytoscape.use(cytoscapeFcose);
         
+        function saveShowOnly() {
+            localStorage.setItem('libsolv_viz_showonly', document.getElementById('showOnlyList').value);
+        }
+
+        function loadShowOnly() {
+            let saved = localStorage.getItem('libsolv_viz_showonly');
+            if (saved !== null) {
+                document.getElementById('showOnlyList').value = saved;
+            }
+        }
+        
         function saveIgnores() {
             localStorage.setItem('libsolv_viz_ignores', document.getElementById('ignoreList').value);
         }
@@ -289,6 +317,7 @@ HTML_TEMPLATE = """
             }
         }
 
+        loadShowOnly();
         loadIgnores();
 
         let cy = cytoscape({
@@ -406,6 +435,12 @@ HTML_TEMPLATE = """
         }
 
         function fetchGraph(url) {
+            let showOnly = document.getElementById('showOnlyList').value.trim();
+            if (showOnly) {
+                let separator = url.includes('?') ? '&' : '?';
+                url += separator + 'show_only=' + encodeURIComponent(showOnly);
+            }
+            
             let ignores = document.getElementById('ignoreList').value.trim();
             if (ignores) {
                 let separator = url.includes('?') ? '&' : '?';
@@ -535,6 +570,11 @@ class ServerHandler(BaseHTTPRequestHandler):
                 query = urllib.parse.parse_qs(parsed_path.query)
                 elements = []
                 
+                show_only_list = []
+                if 'show_only' in query:
+                    raw_show_only = query['show_only'][0]
+                    show_only_list = [p.strip() for p in raw_show_only.replace('\n', ',').split(',') if p.strip()]
+                
                 ignore_list = []
                 if 'ignore' in query:
                     raw_ignore = query['ignore'][0]
@@ -543,12 +583,12 @@ class ServerHandler(BaseHTTPRequestHandler):
                 if 'full' in query:
                     roots = engine.get_full_testcase_roots()
                     print(f"Server: Found {len(roots)} roots for full map")
-                    elements = engine.generate_cytoscape_elements(roots, ignore_list=ignore_list)
+                    elements = engine.generate_cytoscape_elements(roots, ignore_list=ignore_list, show_only_list=show_only_list)
                 elif 'pkg' in query:
                     pkg_name = query['pkg'][0]
                     print(f"Server: Generating graph for package: {pkg_name}")
                     if pkg_name in engine.packages:
-                        elements = engine.generate_cytoscape_elements([pkg_name], ignore_list=ignore_list)
+                        elements = engine.generate_cytoscape_elements([pkg_name], ignore_list=ignore_list, show_only_list=show_only_list)
                 
                 print(f"Server: Sending {len(elements)} elements to browser")
                 self.send_response(200)
