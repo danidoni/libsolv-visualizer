@@ -97,15 +97,21 @@ class DependencyEngine:
         if pkg_name not in self.provided_by[cap]:
             self.provided_by[cap].append(pkg_name)
 
-    def generate_cytoscape_elements(self, root_packages):
+    def generate_cytoscape_elements(self, root_packages, ignore_list=None):
         elements = []
         visited = set()
         added_edges = set()
+        
+        if ignore_list is None:
+            ignore_list = set()
+        else:
+            ignore_list = set(ignore_list)
 
         def sanitize(s):
             return re.sub(r'[^a-zA-Z0-9_-]', '_', s)
 
         def add_node(pkg_name, recurse=True):
+            if pkg_name in ignore_list: return False
             if pkg_name in visited: return True
             
             pkg = self.packages.get(pkg_name)
@@ -226,6 +232,11 @@ HTML_TEMPLATE = """
         .btn-success { background: #28a745; width: 100%; margin-bottom: 20px; }
         .btn-success:hover { background: #218838; }
         #info { flex-grow: 1; overflow-y: auto; font-size: 0.95em; padding-right: 5px; }
+        
+        #ignoreSection { margin-top: 10px; margin-bottom: 15px; border-top: 1px solid #eee; padding-top: 10px; }
+        #ignoreSection label { font-size: 0.85em; font-weight: bold; color: #666; display: block; margin-bottom: 5px; }
+        #ignoreList { width: 100%; height: 60px; padding: 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 0.9em; box-sizing: border-box; resize: vertical; }
+
         .info-pkg { font-weight: bold; font-size: 1.2em; color: #111; word-break: break-all; }
         .info-repo { color: #666; margin-bottom: 15px; font-size: 0.9em; }
         .info-section { font-weight: bold; margin-top: 15px; color: #444; border-bottom: 2px solid #eee; padding-bottom: 5px; margin-bottom: 5px;}
@@ -250,6 +261,12 @@ HTML_TEMPLATE = """
             <input type="text" id="searchInput" placeholder="Enter package name..." onkeypress="if(event.key === 'Enter') searchPackage()">
             <button onclick="searchPackage()">Search</button>
         </div>
+        
+        <div id="ignoreSection">
+            <label for="ignoreList">Nodes to Ignore (comma separated):</label>
+            <textarea id="ignoreList" placeholder="e.g. kernel, glibc" oninput="saveIgnores()"></textarea>
+        </div>
+
         <button class="btn-success" onclick="loadFullGraph()">Load Full Map (Roots)</button>
         <div id="info">
             <p style="color: #666; font-style: italic;">Select a node in the graph to see its details, dependencies, and what provides its capabilities.</p>
@@ -261,6 +278,19 @@ HTML_TEMPLATE = """
     <script>
         cytoscape.use(cytoscapeFcose);
         
+        function saveIgnores() {
+            localStorage.setItem('libsolv_viz_ignores', document.getElementById('ignoreList').value);
+        }
+
+        function loadIgnores() {
+            let saved = localStorage.getItem('libsolv_viz_ignores');
+            if (saved !== null) {
+                document.getElementById('ignoreList').value = saved;
+            }
+        }
+
+        loadIgnores();
+
         let cy = cytoscape({
             container: document.getElementById('cy'),
             wheelSensitivity: 0.2,
@@ -376,6 +406,12 @@ HTML_TEMPLATE = """
         }
 
         function fetchGraph(url) {
+            let ignores = document.getElementById('ignoreList').value.trim();
+            if (ignores) {
+                let separator = url.includes('?') ? '&' : '?';
+                url += separator + 'ignore=' + encodeURIComponent(ignores);
+            }
+
             console.log("Fetching graph from: " + url);
             showLoading(true);
             fetch(url)
@@ -499,15 +535,20 @@ class ServerHandler(BaseHTTPRequestHandler):
                 query = urllib.parse.parse_qs(parsed_path.query)
                 elements = []
                 
+                ignore_list = []
+                if 'ignore' in query:
+                    raw_ignore = query['ignore'][0]
+                    ignore_list = [p.strip() for p in raw_ignore.replace('\n', ',').split(',') if p.strip()]
+                
                 if 'full' in query:
                     roots = engine.get_full_testcase_roots()
                     print(f"Server: Found {len(roots)} roots for full map")
-                    elements = engine.generate_cytoscape_elements(roots)
+                    elements = engine.generate_cytoscape_elements(roots, ignore_list=ignore_list)
                 elif 'pkg' in query:
                     pkg_name = query['pkg'][0]
                     print(f"Server: Generating graph for package: {pkg_name}")
                     if pkg_name in engine.packages:
-                        elements = engine.generate_cytoscape_elements([pkg_name])
+                        elements = engine.generate_cytoscape_elements([pkg_name], ignore_list=ignore_list)
                 
                 print(f"Server: Sending {len(elements)} elements to browser")
                 self.send_response(200)
